@@ -1,7 +1,7 @@
 # Tests 'subninja' of another .ninja file.
 
 rule cc
-    command = clang $cflags -c $in -o $out
+    command = zig cc $cflags -c $in -o $out
 
 subninja clib.ninja
 
@@ -10,12 +10,12 @@ cflags = -Wall -DEFINED_VALUE
 # Define the rule for linking the child here to test
 # child finding the rule in the parent.
 rule child-link
-    command = llvm-ar $in
+    command = zig ar $in
 
 subninja child.ninja
 
 rule link
-    command = clang -o $out $in -Xclang
+    command = zig cc -o $out $in -Wl
 
 build main.o: cc ../src/main.c
 

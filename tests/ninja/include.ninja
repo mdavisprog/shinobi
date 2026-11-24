@@ -3,7 +3,7 @@
 # Defining a rule here first tests to make sure any rule found
 # with the same name is properly overridden and the memory freed.
 rule cc
-    command = clang $cflags -c $in -o $out
+    command = zig cc $cflags -c $in -o $out
 
 include clib.ninja
 
@@ -12,7 +12,7 @@ include clib.ninja
 cflags = -Wall -DEFINED_VALUE
 
 rule link
-    command = clang -o $out $in -Xclang
+    command = zig cc -o $out $in -Wl
 
 build main.o: cc ../src/main.c lib1.lib
 

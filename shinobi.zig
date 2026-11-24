@@ -293,6 +293,11 @@ const Artifact = struct {
     fn deinit(self: *Artifact, allocator: std.mem.Allocator) void {
         self.inputs.deinit(allocator);
         self.outputs.deinit(allocator);
+
+        var flags = self.flags.keyIterator();
+        while (flags.next()) |flag| {
+            allocator.free(flag.*);
+        }
         self.flags.deinit(allocator);
     }
 
@@ -1081,50 +1086,47 @@ const Generator = struct {
         for (parser.builds.items) |build| {
             var artifact = Artifact{};
             artifact.output_type = .other;
-            artifact.flags = try getFlags(allocator, build, parser);
 
-            var has_compile_command = false;
-            var has_link_command = false;
-            var has_clang_command = false;
-            var has_shared_command = false;
+            const command = try resolveVariable(
+                allocator,
+                "command",
+                build,
+                parser,
+            ) orelse try allocator.alloc(u8, 1);
+            defer allocator.free(command);
 
-            var it = artifact.flags.keyIterator();
-            while (it.next()) |flag| {
-                if (std.mem.eql(u8, flag.*, "-c")) {
-                    has_compile_command = true;
-                }
+            var tokens = std.mem.tokenizeScalar(u8, command, ' ');
+            while (tokens.next()) |token| {
+                if (artifact.flags.contains(token)) continue;
 
-                if (std.mem.eql(u8, flag.*, "cmake_llvm_rc")) {
-                    has_compile_command = true;
-                }
-
-                if (std.mem.containsAtLeast(u8, flag.*, 1, "llvm-ar")) {
-                    has_link_command = true;
-                }
-
-                if (std.mem.containsAtLeast(u8, flag.*, 1, "bin/ar")) {
-                    has_link_command = true;
-                }
-
-                if (std.mem.containsAtLeast(u8, flag.*, 1, "clang")) {
-                    has_clang_command = true;
-                }
-
-                if (std.mem.eql(u8, flag.*, "-shared")) {
-                    has_shared_command = true;
-                }
+                const key = try allocator.dupe(u8, token);
+                try artifact.flags.put(allocator, key, {});
             }
 
-            artifact.output_type = if (has_compile_command)
-                .object
-            else if (has_link_command)
-                .library
-            else if (has_shared_command)
-                .shared_library
-            else if (has_clang_command)
-                .executable
+            const has_compile_command = std.mem.containsAtLeast(u8, command, 1, " cc ") or
+                std.mem.containsAtLeast(u8, command, 1, " c++ ") or
+                std.mem.containsAtLeast(u8, command, 1, "clang") or
+                std.mem.containsAtLeast(u8, command, 1, "clang++");
+            const has_link_command = std.mem.containsAtLeast(u8, command, 1, "zig ar") or
+                std.mem.containsAtLeast(u8, command, 1, "bin/ar") or
+                std.mem.containsAtLeast(u8, command, 1, "llvm-ar");
+            const has_exe_command = if (has_compile_command and std.mem.containsAtLeast(u8, command, 1, "-Wl"))
+                true
             else
-                .other;
+                false;
+            const has_shared_command = std.mem.containsAtLeast(u8, command, 1, "-shared");
+
+            if (has_compile_command) {
+                if (has_shared_command) {
+                    artifact.output_type = .shared_library;
+                } else if (has_exe_command) {
+                    artifact.output_type = .executable;
+                } else {
+                    artifact.output_type = .object;
+                }
+            } else if (has_link_command) {
+                artifact.output_type = .library;
+            }
 
             for (build.inputs.items) |input| {
                 switch (artifact.output_type) {
@@ -1148,10 +1150,12 @@ const Generator = struct {
                 try artifact.outputs.append(allocator, output);
             }
 
-            it = artifact.flags.keyIterator();
+            var it = artifact.flags.keyIterator();
             while (it.next()) |flag| {
                 if (!isValidFlag(flag.*)) {
+                    const key = flag.*;
                     _ = artifact.flags.remove(flag.*);
+                    allocator.free(key);
                 }
             }
 
@@ -1659,6 +1663,56 @@ const Generator = struct {
         }
 
         return null;
+    }
+
+    /// Retrieves the contents of a variable and resolve all of its
+    /// variable referecnes.
+    fn resolveVariable(
+        allocator: std.mem.Allocator,
+        name: []const u8,
+        build: Build,
+        parser: Parser,
+    ) !?[]const u8 {
+        var result = std.ArrayListUnmanaged(u8).empty;
+
+        const variable = getVariable(name, build, parser) orelse return null;
+
+        var it = std.mem.tokenizeScalar(u8, variable.value, ' ');
+        while (it.next()) |token| {
+            const resolved_token = blk: {
+                if (std.mem.startsWith(u8, token, "\"")) {
+                    try result.append(allocator, '"');
+                    break :blk token[1..];
+                }
+
+                break :blk token;
+            };
+
+            if (std.mem.startsWith(u8, resolved_token, "$")) {
+                if (try resolveVariable(
+                    allocator,
+                    resolved_token[1..],
+                    build,
+                    parser,
+                )) |sub_variable| {
+                    defer allocator.free(sub_variable);
+
+                    try result.appendSlice(allocator, sub_variable);
+                } else {
+                    try result.appendSlice(allocator, resolved_token);
+                }
+            } else {
+                try result.appendSlice(allocator, resolved_token);
+            }
+
+            try result.append(allocator, ' ');
+        }
+
+        if (result.items.len > 0) {
+            _ = result.orderedRemove(result.items.len - 1);
+        }
+
+        return try result.toOwnedSlice(allocator);
     }
 
     fn resolvePath(
@@ -2174,8 +2228,15 @@ const cmake = struct {
         try arguments.appendFormat("{s}/{s}", .{ path, build_path });
         try arguments.append("-S");
         try arguments.append(path);
-        try arguments.append("'-DCMAKE_C_COMPILER=zig cc'");
-        try arguments.append("'-DCMAKE_CXX_COMPILER=zig c++'");
+        try arguments.append("-DCMAKE_AR='zig ar'");
+        try arguments.append("-DCMAKE_C_COMPILER=zig;cc");
+        try arguments.append("-DCMAKE_C_COMPILER_AR='zig ar'");
+        try arguments.append("-DCMAKE_C_COMPILER_LINKER='zig ld.lld'");
+        try arguments.append("-DCMAKE_C_COMPILER_RANLIB='zig ranlib'");
+        try arguments.append("-DCMAKE_CXX_COMPILER=zig;c++");
+        try arguments.append("-DCMAKE_CXX_COMPILER_AR='zig ar'");
+        try arguments.append("-DCMAKE_CXX_COMPILER_LINKER='zig ld.lld'");
+        try arguments.append("-DCMAKE_CXX_COMPILER_RANLIB='zig ranlib'");
         try arguments.append("-DCMAKE_MAKE_PROGRAM=ninja");
         try arguments.appendFormat("-DCMAKE_BUILD_TYPE={s}", .{options.build_type.toStr()});
 
@@ -2462,6 +2523,11 @@ test "parser" {
     try std.testing.expectEqual(0, build2.variables.count());
     try std.testing.expectEqualStrings("bar.o", build2.outputs.items[0]);
     try std.testing.expectEqualStrings("C:/Some Folder/bar.c", build2.inputs.items[0]);
+
+    const command = try Generator.resolveVariable(allocator, "command", build1, parser) orelse unreachable;
+    defer allocator.free(command);
+
+    try std.testing.expectEqualStrings("gcc -Wall -c $in -o $out", command);
 }
 
 fn expectEqualTokenType(expected: Lexer.Token.Type, actual: Lexer.Token.Type) !void {

@@ -1,10 +1,10 @@
 cflags = -Wall
 
 rule cc
-    command = clang $cflags -c $in -o $out
+    command = zig cc $cflags -c $in -o $out
 
 rule static-link
-    command = llvm-ar $in
+    command = zig ar $in
 
 build clib.o: cc ../src/clib.c
 

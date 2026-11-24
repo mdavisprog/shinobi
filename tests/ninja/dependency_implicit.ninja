@@ -3,10 +3,10 @@
 cflags = -Wall
 
 rule cc
-    command = clang $cflags -c $in -o $out
+    command = zig cc $cflags -c $in -o $out
 
 rule link
-    command = clang -o $out $in -Xclang
+    command = zig cc -o $out $in -Wl
 
 build main.o: cc ../src/main.c|
 
