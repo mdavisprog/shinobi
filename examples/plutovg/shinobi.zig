@@ -736,7 +736,8 @@ const Parser = struct {
 
         {
             std.log.info("Builds: {}", .{self.builds.items.len});
-            for (self.builds.items) |build| {
+            for (self.builds.items, 0..) |build, index| {
+                std.log.info("   === {} ===", .{index});
                 std.log.info("   inputs: {}", .{build.inputs.items.len});
                 for (build.inputs.items) |input| {
                     std.log.info("      {s}", .{input});
