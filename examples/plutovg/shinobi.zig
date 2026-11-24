@@ -29,7 +29,7 @@ const std = @import("std");
 /// The current version of this library.
 pub const version = struct {
     pub const major: u8 = 0;
-    pub const minor: u8 = 1;
+    pub const minor: u8 = 2;
     pub const revision: u8 = 0;
 
     pub fn toString() []const u8 {
@@ -977,7 +977,6 @@ const Generator = struct {
     /// List of possible errors.
     const Error = error{
         InvalidRule,
-        NoBuildCommand,
     };
 
     /// Represents a path to an include directory.
