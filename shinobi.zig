@@ -1465,7 +1465,7 @@ const Generator = struct {
     ) !void {
         for (artifact.inputs.items) |file| {
             const real_path = sanitizeSourceFile(file) orelse file;
-            const relative = try std.fs.path.relative(allocator, ".", null, build_dir, real_path);
+            const relative = try std.fs.path.relativeAlloc(allocator, build_dir, null, ".", real_path);
             defer allocator.free(relative);
 
             std.mem.replaceScalar(u8, relative, '\\', '/');
