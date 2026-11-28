@@ -8,4 +8,8 @@ rule static-link
 
 build cpplib.o: cc ../src/cpplib.cpp
 
+build cclib.o: cc ../src/cclib.cc
+
 build cpplib.lib: static-link cpplib.o
+
+build cclib.lib: static-link cclib.o

@@ -221,6 +221,24 @@ test "standard linkage" {
 \\    });
 \\    cpplib.root_module.link_libcpp = true;
 \\
+\\    const cclib = b.addLibrary(.{
+\\        .name = "cclib",
+\\        .linkage = .static,
+\\        .root_module = b.createModule(.{
+\\            .target = target,
+\\            .optimize = optimize,
+\\        }),
+\\    });
+\\    cclib.root_module.addCSourceFiles(.{
+\\        .files = &.{
+\\            "../src/cclib.cc",
+\\        },
+\\        .flags = &.{
+\\            "-Wall",
+\\        },
+\\    });
+\\    cclib.root_module.link_libcpp = true;
+\\
 );
 }
 

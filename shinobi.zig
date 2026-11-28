@@ -1449,7 +1449,7 @@ const Generator = struct {
         for (artifact.inputs.items) |file| {
             const sanitized = sanitizeSourceFile(file) orelse file;
             const ext = std.fs.path.extension(sanitized);
-            if (std.mem.eql(u8, ext, ".cpp")) {
+            if (std.mem.eql(u8, ext, ".cpp") or std.mem.eql(u8, ext, ".cc")) {
                 return true;
             }
         }
@@ -1584,12 +1584,20 @@ const Generator = struct {
             return false;
         }
 
+        const extensions: []const []const u8 = &.{
+            ".c",
+            ".cc",
+            ".cpp",
+        };
+
         const ext = std.fs.path.extension(real_path);
-        if (!(std.mem.eql(u8, ext, ".c") or std.mem.eql(u8, ext, ".cpp"))) {
-            return false;
+        for (extensions) |item| {
+            if (std.mem.eql(u8, item, ext)) {
+                return true;
+            }
         }
 
-        return true;
+        return false;
     }
 
     fn sanitizeSourceFile(file: []const u8) ?[]const u8 {
@@ -2019,7 +2027,7 @@ const Generator = struct {
         var found_cpp = false;
         for (files.items) |file| {
             const ext = std.fs.path.extension(file);
-            if (std.mem.eql(u8, ext, ".cpp")) {
+            if (std.mem.eql(u8, ext, ".cpp") or std.mem.eql(u8, ext, ".cc")) {
                 found_cpp = true;
                 break;
             }
