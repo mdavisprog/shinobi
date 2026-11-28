@@ -1021,7 +1021,9 @@ const Generator = struct {
 
         const build_dir = std.fs.path.dirname(resolved_path) orelse resolved_path;
 
-        return try addParser(b, parser, build_dir, options.*);
+        var result = Result{};
+        try addParser(b, parser, build_dir, options.*, &result);
+        return result;
     }
 
     fn generate(
@@ -1521,31 +1523,24 @@ const Generator = struct {
             else => return,
         }
 
+        var libraries = try gatherLibraries(allocator, artifact);
+        defer libraries.deinit(allocator);
+
         var added = std.StringHashMapUnmanaged(void).empty;
         defer added.deinit(allocator);
 
         const output_name = try artifact.getValidOutputName(allocator);
         defer allocator.free(output_name);
 
-        for (artifact.inputs.items) |input| {
-            const ext = std.fs.path.extension(input);
-            if (std.mem.eql(u8, ext, ".lib") or std.mem.eql(u8, ext, ".a")) {
-                var name = std.fs.path.stem(input);
-                if (std.mem.startsWith(u8, name, "lib")) {
-                    name = name[3..];
-                }
+        var it = libraries.iterator();
+        while (it.next()) |entry| {
+            const sanitized_name = try sanitizeName(allocator, entry.key_ptr.*);
+            defer allocator.free(sanitized_name);
 
-                const sanitized_name = try sanitizeName(allocator, name);
-                defer allocator.free(sanitized_name);
-
-                if (added.contains(name)) continue;
-                try added.put(allocator, name, {});
-
-                try writer.print("    {s}.root_module.linkLibrary({s});\n", .{
-                    output_name,
-                    sanitized_name,
-                });
-            }
+            try writer.print("    {s}.root_module.linkLibrary({s});\n", .{
+                output_name,
+                sanitized_name,
+            });
         }
     }
 
@@ -1853,27 +1848,13 @@ const Generator = struct {
         parser: Parser,
         build_dir: []const u8,
         options: Options,
-    ) !Result {
+        result: *Result,
+    ) !void {
         const allocator = b.allocator;
-
-        var result = Result{};
 
         // Add all sub-parsers first.
         for (parser.children.items) |child| {
-            var sub_result = try addParser(b, child, build_dir, options);
-            defer sub_result.deinit(allocator);
-
-            var libraries = sub_result.libraries.iterator();
-            while (libraries.next()) |library| {
-                const key = try allocator.dupe(u8, library.key_ptr.*);
-                try result.libraries.put(allocator, key, library.value_ptr.*);
-            }
-
-            var exes = sub_result.exes.iterator();
-            while (exes.next()) |exe| {
-                const key = try allocator.dupe(u8, exe.key_ptr.*);
-                try result.exes.put(allocator, key, exe.value_ptr.*);
-            }
+            try addParser(b, child, build_dir, options, result);
         }
 
         var artifacts = try gatherArtifacts(allocator, parser);
@@ -1889,6 +1870,8 @@ const Generator = struct {
                     try allocator.dupe(u8, artifact.getOutputName()),
                     step,
                 );
+
+                try addLinkLibraries(step, artifact, result.*);
             }
         }
 
@@ -1902,10 +1885,10 @@ const Generator = struct {
                     try allocator.dupe(u8, artifact.getOutputName()),
                     step,
                 );
+
+                try addLinkLibraries(step, artifact, result.*);
             }
         }
-
-        return result;
     }
 
     fn addLibrary(
@@ -2059,6 +2042,22 @@ const Generator = struct {
         }
     }
 
+    fn addLinkLibraries(
+        compile: *std.Build.Step.Compile,
+        artifact: Artifact,
+        result: Result,
+    ) !void {
+        const allocator = compile.root_module.owner.allocator;
+
+        var libraries = try gatherLibraries(allocator, artifact);
+        defer libraries.deinit(allocator);
+
+        var it = libraries.iterator();
+        while (it.next()) |entry| {
+            compile.root_module.linkLibrary(result.libraries.get(entry.key_ptr.*).?);
+        }
+    }
+
     fn gatherSourceFiles(
         allocator: std.mem.Allocator,
         files: *std.ArrayListUnmanaged([]const u8),
@@ -2071,6 +2070,32 @@ const Generator = struct {
             const relative = try std.fs.path.relativeAlloc(allocator, build_dir, null, root_dir, real_path);
             try files.append(allocator, relative);
         }
+    }
+
+    fn gatherLibraries(
+        allocator: std.mem.Allocator,
+        artifact: Artifact,
+    ) !std.StringArrayHashMapUnmanaged(void) {
+        var result = std.StringArrayHashMapUnmanaged(void).empty;
+        errdefer result.deinit(allocator);
+
+        const output_name = try artifact.getValidOutputName(allocator);
+        defer allocator.free(output_name);
+
+        for (artifact.inputs.items) |input| {
+            const ext = std.fs.path.extension(input);
+            if (std.mem.eql(u8, ext, ".lib") or std.mem.eql(u8, ext, ".a")) {
+                var name = std.fs.path.stem(input);
+                if (std.mem.startsWith(u8, name, "lib")) {
+                    name = name[3..];
+                }
+
+                if (result.contains(name)) continue;
+                try result.put(allocator, name, {});
+            }
+        }
+
+        return result;
     }
 
     fn isIncludeFlag(flag: []const u8) bool {
