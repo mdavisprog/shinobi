@@ -1,0 +1,9 @@
+rule cc
+    command = zig cc -c $in -o $out -I../inc1 -idirafter/usr/inc1 -I ../inc2 -idirafter /usr/inc2
+
+rule static-link
+    command = zig ar $in
+
+build clib.o: cc ../src/clib.c
+
+build clib.lib: static-link clib.o

@@ -288,15 +288,15 @@ const Artifact = struct {
     output_type: Type = .object,
     inputs: std.ArrayListUnmanaged([]const u8) = .empty,
     outputs: std.ArrayListUnmanaged([]const u8) = .empty,
-    flags: std.StringHashMapUnmanaged(void) = .empty,
+    flags: std.StringArrayHashMapUnmanaged(void) = .empty,
 
     fn deinit(self: *Artifact, allocator: std.mem.Allocator) void {
         self.inputs.deinit(allocator);
         self.outputs.deinit(allocator);
 
-        var flags = self.flags.keyIterator();
-        while (flags.next()) |flag| {
-            allocator.free(flag.*);
+        var flags = self.flags.iterator();
+        while (flags.next()) |entry| {
+            allocator.free(entry.key_ptr.*);
         }
         self.flags.deinit(allocator);
     }
@@ -339,9 +339,9 @@ const Artifact = struct {
     fn hasSameFlags(self: Artifact, value: Artifact) bool {
         if (self.flags.count() != value.flags.count()) return false;
 
-        var it = self.flags.keyIterator();
-        while (it.next()) |flag| {
-            if (!value.flags.contains(flag.*)) {
+        var it = self.flags.iterator();
+        while (it.next()) |entry| {
+            if (!value.flags.contains(entry.key_ptr.*)) {
                 return false;
             }
         }
@@ -985,6 +985,10 @@ const Generator = struct {
         is_dir_after: bool,
     };
 
+    /// Possible include flags.
+    const prefix_i_include = "-I";
+    const prefix_i_dirafter = "-idirafter";
+
     fn add(
         self: Generator,
         b: *std.Build,
@@ -1089,9 +1093,8 @@ const Generator = struct {
             var artifact = Artifact{};
             artifact.output_type = .other;
 
-            const command = try resolveVariable(
+            const command = try getCommand(
                 allocator,
-                "command",
                 build,
                 parser,
             ) orelse try allocator.alloc(u8, 1);
@@ -1152,13 +1155,20 @@ const Generator = struct {
                 try artifact.outputs.append(allocator, output);
             }
 
-            var it = artifact.flags.keyIterator();
-            while (it.next()) |flag| {
-                if (!isValidFlag(flag.*)) {
-                    const key = flag.*;
-                    _ = artifact.flags.remove(flag.*);
-                    allocator.free(key);
+            var to_remove = std.ArrayListUnmanaged([]const u8).empty;
+            defer to_remove.deinit(allocator);
+
+            var it = artifact.flags.iterator();
+            while (it.next()) |entry| {
+                const flag = entry.key_ptr.*;
+                if (!isValidFlag(flag)) {
+                    try to_remove.append(allocator, flag);
                 }
+            }
+
+            for (to_remove.items) |flag| {
+                _ = artifact.flags.orderedRemove(flag);
+                allocator.free(flag);
             }
 
             try artifacts.add(allocator, artifact);
@@ -1403,8 +1413,10 @@ const Generator = struct {
             try writer.print("        }},\n", .{});
             try writer.print("        .flags = &.{{\n", .{});
 
-            var it = input_artifact.flags.keyIterator();
-            while (it.next()) |flag| {
+            var it = input_artifact.flags.iterator();
+            while (it.next()) |entry| {
+                const flag = entry.key_ptr;
+
                 if (isIncludeFlag(flag.*)) {
                     continue;
                 }
@@ -1718,6 +1730,44 @@ const Generator = struct {
         return try result.toOwnedSlice(allocator);
     }
 
+    fn getCommand(
+        allocator: std.mem.Allocator,
+        build: Build,
+        parser: Parser,
+    ) !?[]const u8 {
+        const command = try resolveVariable(
+            allocator,
+            "command",
+             build,
+             parser,
+        ) orelse return null;
+        defer allocator.free(command);
+
+        var result = std.ArrayListUnmanaged(u8).fromOwnedSlice(try allocator.dupe(u8, command));
+        try combineTokens(allocator, &result, prefix_i_include);
+        try combineTokens(allocator, &result, prefix_i_dirafter);
+
+        return try result.toOwnedSlice(allocator);
+    }
+
+    fn combineTokens(
+        allocator: std.mem.Allocator,
+        string: *std.ArrayListUnmanaged(u8),
+        flag: []const u8,
+    ) !void {
+        var start: usize = 0;
+        while (std.mem.findPos(u8, string.items, start, flag)) |index| {
+            const flag_end = index + flag.len;
+
+            if (std.mem.findNonePos(u8, string.items, flag_end, " ")) |token_start| {
+                try string.replaceRange(allocator, flag_end, token_start - flag_end, "");
+                start = token_start;
+            } else {
+                start = index + flag.len;
+            }
+        }
+    }
+
     fn resolvePath(
         allocator: std.mem.Allocator,
         io: std.Io,
@@ -1797,8 +1847,10 @@ const Generator = struct {
         var existing = std.StringHashMapUnmanaged(void).empty;
         defer existing.deinit(allocator);
 
-        var flags = artifact.flags.keyIterator();
-        while (flags.next()) |flag| {
+        var flags = artifact.flags.iterator();
+        while (flags.next()) |entry| {
+            const flag = entry.key_ptr;
+
             if (!std.mem.startsWith(u8, flag.*, "-l")) {
                 continue;
             }
@@ -1947,7 +1999,7 @@ const Generator = struct {
         var input_artifacts = try getInputArtifacts(allocator, artifact, artifacts);
         defer input_artifacts.deinit(allocator);
 
-        var includes = std.ArrayListUnmanaged([]const u8).empty;
+        var includes = std.ArrayListUnmanaged(Include).empty;
         defer includes.deinit(allocator);
 
         var written = std.ArrayListUnmanaged(Artifact).empty;
@@ -1960,26 +2012,7 @@ const Generator = struct {
         defer allocator.free(root_dir);
 
         outer: for (input_artifacts.items) |input_artifact| {
-            var it = input_artifact.flags.keyIterator();
-            while (it.next()) |flag| {
-                if (!std.mem.startsWith(u8, flag.*, "-I")) {
-                    continue;
-                }
-
-                const path = flag.*[2..];
-
-                var found = false;
-                for (includes.items) |include| {
-                    if (std.mem.eql(u8, path, include)) {
-                        found = true;
-                        break;
-                    }
-                }
-
-                if (!found) {
-                    try includes.append(allocator, path);
-                }
-            }
+            try appendIncludePaths(allocator, &includes, input_artifact);
 
             for (written.items) |item| {
                 if (item.hasSameOutputs(input_artifact)) continue :outer;
@@ -1997,9 +2030,12 @@ const Generator = struct {
                 }
             }
 
-            it = input_artifact.flags.keyIterator();
-            while (it.next()) |flag| {
-                if (std.mem.startsWith(u8, flag.*, "-I")) {
+            var it = input_artifact.flags.iterator();
+            while (it.next()) |entry| {
+                const flag = entry.key_ptr;
+
+                if (std.mem.startsWith(u8, flag.*, prefix_i_include) or
+                    std.mem.startsWith(u8, flag.*, prefix_i_dirafter)) {
                     continue;
                 }
 
@@ -2029,16 +2065,20 @@ const Generator = struct {
 
         for (includes.items) |include| {
             const include_resolved = blk: {
-                if (!std.fs.path.isAbsolute(include)) {
-                    break :blk try resolveLocalPath(allocator, build_dir, include);
+                if (!std.fs.path.isAbsolute(include.path)) {
+                    break :blk try resolveLocalPath(allocator, build_dir, include.path);
                 } else {
-                    break :blk try allocator.dupe(u8, include);
+                    break :blk try allocator.dupe(u8, include.path);
                 }
             };
             defer allocator.free(include_resolved);
 
             const relative = try std.fs.path.relative(allocator, build_dir, null, root_dir, include_resolved);
-            module.addIncludePath(module.owner.path(relative));
+            if (include.is_dir_after) {
+                module.addAfterIncludePath(module.owner.path(relative));
+            } else {
+                module.addIncludePath(module.owner.path(relative));
+            }
         }
     }
 
@@ -2108,8 +2148,10 @@ const Generator = struct {
         includes: *std.ArrayListUnmanaged(Include),
         artifact: Artifact,
     ) !void {
-        var flags = artifact.flags.keyIterator();
-        while (flags.next()) |flag| {
+        var flags = artifact.flags.iterator();
+        while (flags.next()) |entry| {
+            const flag = entry.key_ptr;
+
             const prefix_maybe: ?[]const u8 = if (std.mem.startsWith(u8, flag.*, "-I"))
                 "-I"
             else if (std.mem.startsWith(u8, flag.*, "-idirafter"))

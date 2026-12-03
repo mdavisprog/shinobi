@@ -242,6 +242,37 @@ test "standard linkage" {
 );
 }
 
+test "include_flags" {
+    try generate(g_allocator, g_io, "ninja/include_flags.ninja");
+
+    const script = try getBuildScript(g_allocator, g_io);
+    defer g_allocator.free(script);
+
+    try expectContents(script,
+\\    const clib = b.addLibrary(.{
+\\        .name = "clib",
+\\        .linkage = .static,
+\\        .root_module = b.createModule(.{
+\\            .target = target,
+\\            .optimize = optimize,
+\\        }),
+\\    });
+\\    clib.root_module.addCSourceFiles(.{
+\\        .files = &.{
+\\            "../src/clib.c",
+\\        },
+\\        .flags = &.{
+\\        },
+\\    });
+\\    clib.root_module.link_libc = true;
+\\    clib.root_module.addIncludePath(b.path("../inc1"));
+\\    clib.root_module.addAfterIncludePath(b.path("/usr/inc1"));
+\\    clib.root_module.addIncludePath(b.path("../inc2"));
+\\    clib.root_module.addAfterIncludePath(b.path("/usr/inc2"));
+\\
+);
+}
+
 fn generate(allocator: std.mem.Allocator, io: std.Io, sub_path: []const u8) !void {
     const ninja_file = try getSubPath(allocator, sub_path);
     defer allocator.free(ninja_file);
